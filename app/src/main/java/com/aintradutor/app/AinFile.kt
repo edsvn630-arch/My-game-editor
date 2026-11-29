@@ -9,35 +9,56 @@ import java.util.zip.Deflater
 import java.util.zip.Inflater
 
 /**
- * Arquivo .ain da AliceSoft (System 4). Aceita o formato comprimido (cabeçalho AI2, zlib)
- * e o sem compressão (começa com VERS). Mexe só em duas tabelas de texto:
- *  - MSG0: as falas do diálogo;
- *  - STR0: textos do sistema (menus, escolhas, mensagens e também códigos internos).
+ * Arquivo .ain da AliceSoft. Formatos aceitos:
+ *  - System 4 sem compressão (começa com VERS);
+ *  - System 4 comprimido (AI2, zlib) — versões 5 em diante;
+ *  - System 4 criptografado (versões 4 e anteriores, como Sengoku Rance);
+ *  - System 3.9 (AINI, bytes girados) — só as mensagens (seção MSGI).
+ * Mexe só nas tabelas de texto: falas (MSG0, MSG1 ou MSGI) e textos do sistema (STR0).
  * O resto do arquivo é copiado igual.
  */
 class AinFile private constructor(
     private val raw: ByteArray,
-    private val msgStart: Int,
-    private val msgEnd: Int,
-    val originals: List<ByteArray>,
-    private val strStart: Int,
-    private val strEnd: Int,
-    val strOriginals: List<ByteArray>,
-    val compressed: Boolean,
+    private val msg: Tbl,
+    private val str: Tbl?,
+    private val container: Int,
     val version: Int
 ) {
 
-    fun describe(): String =
-        "AIN versão $version • " + (if (compressed) "comprimido (AI2)" else "sem compressão") +
-            " • ${originals.size} entradas de fala (MSG0)" +
-            (if (strStart >= 0) " • ${strOriginals.size} textos do sistema (STR0)" else "")
+    /** Tabela de textos: tagPos = posição da etiqueta; os textos vão de tagPos+8 até end. */
+    class Tbl(val tag: String, val tagPos: Int, val end: Int, val list: List<ByteArray>, val obf: Boolean)
 
-    private fun section(orig: List<ByteArray>, tr: Array<String?>?, strip: Boolean): ByteArray {
+    val originals: List<ByteArray> get() = msg.list
+    val strOriginals: List<ByteArray> get() = str?.list ?: emptyList()
+
+    fun describe(): String {
+        val kind = when (container) {
+            C_AI2 -> "comprimido (AI2)"
+            C_MT -> "criptografado (System 4 antigo)"
+            C_ROT -> "System 3.9"
+            else -> "sem compressão"
+        }
+        return "AIN versão $version • $kind • ${msg.list.size} entradas de fala (${msg.tag})" +
+            (if (str != null) " • ${str.list.size} textos do sistema (STR0)" else "")
+    }
+
+    private fun encodeTable(t: Tbl, tr: Array<String?>?, strip: Boolean): ByteArray {
         val out = ByteArrayOutputStream()
-        for (i in orig.indices) {
-            val t = tr?.getOrNull(i)
-            out.write(if (t.isNullOrEmpty()) orig[i] else encode(t, strip))
-            out.write(0)
+        for (i in t.list.indices) {
+            val s = tr?.getOrNull(i)
+            val bytes = if (s.isNullOrEmpty()) t.list[i] else encode(s, strip)
+            if (t.obf) {
+                // MSG1: tamanho (4 bytes) + texto "embaralhado" (soma 0x60 + posição)
+                val n = bytes.size
+                out.write(n and 0xff)
+                out.write((n shr 8) and 0xff)
+                out.write((n shr 16) and 0xff)
+                out.write((n shr 24) and 0xff)
+                for (k in bytes.indices) out.write((bytes[k].toInt() + 0x60 + k) and 0xff)
+            } else {
+                out.write(bytes)
+                out.write(0)
+            }
         }
         return out.toByteArray()
     }
@@ -48,8 +69,8 @@ class AinFile private constructor(
      */
     fun build(translations: Array<String?>, strip: Boolean = true, sys: Array<String?>? = null): ByteArray {
         val parts = ArrayList<Triple<Int, Int, ByteArray>>()
-        parts.add(Triple(msgStart + 8, msgEnd, section(originals, translations, strip)))
-        if (strStart >= 0) parts.add(Triple(strStart + 8, strEnd, section(strOriginals, sys, strip)))
+        parts.add(Triple(msg.tagPos + 8, msg.end, encodeTable(msg, translations, strip)))
+        if (str != null) parts.add(Triple(str.tagPos + 8, str.end, encodeTable(str, sys, strip)))
         parts.sortBy { it.first }
 
         val out = ByteArrayOutputStream(raw.size + 1_000_000)
@@ -61,33 +82,40 @@ class AinFile private constructor(
         }
         out.write(raw, pos, raw.size - pos)
         val body = out.toByteArray()
-        if (!compressed) return body
 
-        val def = Deflater(9)
-        def.setInput(body)
-        def.finish()
-        val comp = ByteArrayOutputStream(body.size / 3 + 1024)
-        val buf = ByteArray(65536)
-        while (!def.finished()) {
-            val n = def.deflate(buf)
-            comp.write(buf, 0, n)
+        return when (container) {
+            C_MT -> Ciphers.mtXor(body)
+            C_ROT -> Ciphers.rotEncrypt(body)
+            C_AI2 -> {
+                val def = Deflater(9)
+                def.setInput(body)
+                def.finish()
+                val comp = ByteArrayOutputStream(body.size / 3 + 1024)
+                val buf = ByteArray(65536)
+                while (!def.finished()) {
+                    val n = def.deflate(buf)
+                    comp.write(buf, 0, n)
+                }
+                def.end()
+                val c = comp.toByteArray()
+                val header = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                header.put(byteArrayOf(0x41, 0x49, 0x32, 0))
+                header.putInt(0)
+                header.putInt(body.size)
+                header.putInt(c.size)
+                header.array() + c
+            }
+            else -> body
         }
-        def.end()
-        val c = comp.toByteArray()
-
-        val header = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
-        header.put(byteArrayOf(0x41, 0x49, 0x32, 0))
-        header.putInt(0)
-        header.putInt(body.size)
-        header.putInt(c.size)
-        return header.array() + c
     }
 
     companion object {
         val CP932: Charset = Charset.forName("windows-31j")
-        private val NEXT = listOf("MAIN", "MSG1", "MSGF", "HLL0", "SWI0")
 
-        private class Sec(val tagPos: Int, val end: Int, val list: List<ByteArray>)
+        private const val C_RAW = 0
+        private const val C_AI2 = 1
+        private const val C_MT = 2
+        private const val C_ROT = 3
 
         private fun looksLikeTag(raw: ByteArray, q: Int): Boolean {
             if (q + 4 > raw.size) return false
@@ -98,13 +126,16 @@ class AinFile private constructor(
             return true
         }
 
-        /** Procura uma tabela de textos (tag + quantidade + textos terminados em zero) e confere o fim dela. */
-        private fun readSection(raw: ByteArray, tag: String, accept: (ByteArray, Int) -> Boolean): Sec? {
-            val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        private fun int32(raw: ByteArray, p: Int): Int =
+            (raw[p].toInt() and 0xff) or ((raw[p + 1].toInt() and 0xff) shl 8) or
+                ((raw[p + 2].toInt() and 0xff) shl 16) or ((raw[p + 3].toInt() and 0xff) shl 24)
+
+        /** Tabela de textos terminados em zero (MSG0, STR0, MSGI): tag + quantidade + textos. */
+        private fun readNull(raw: ByteArray, tag: String, accept: (ByteArray, Int) -> Boolean): Tbl? {
             var p = indexOf(raw, tag, 0)
             while (p >= 0) {
                 if (p + 8 <= raw.size) {
-                    val n = bb.getInt(p + 4)
+                    val n = int32(raw, p + 4)
                     if (n in 1..2_000_000) {
                         val list = ArrayList<ByteArray>(n)
                         var q = p + 8
@@ -119,7 +150,7 @@ class AinFile private constructor(
                             list.add(raw.copyOfRange(q, e))
                             q = e + 1
                         }
-                        if (ok && accept(raw, q)) return Sec(p, q, list)
+                        if (ok && accept(raw, q)) return Tbl(tag, p, q, list, false)
                     }
                 }
                 p = indexOf(raw, tag, p + 1)
@@ -127,11 +158,49 @@ class AinFile private constructor(
             return null
         }
 
+        /** MSG1 (jogos mais novos): quantidade + [tamanho + texto embaralhado] para cada fala. */
+        private fun readMsg1(raw: ByteArray): Tbl? {
+            var p = indexOf(raw, "MSG1", 0)
+            while (p >= 0) {
+                if (p + 8 <= raw.size) {
+                    val n = int32(raw, p + 4)
+                    if (n in 1..2_000_000) {
+                        val list = ArrayList<ByteArray>(n)
+                        var q = p + 8
+                        var ok = true
+                        for (k in 0 until n) {
+                            if (q + 4 > raw.size) {
+                                ok = false
+                                break
+                            }
+                            val len = int32(raw, q)
+                            if (len < 0 || q + 4 + len > raw.size) {
+                                ok = false
+                                break
+                            }
+                            val s = ByteArray(len)
+                            for (j in 0 until len) {
+                                s[j] = (((raw[q + 4 + j].toInt() and 0xff) - j - 0x60) and 0xff).toByte()
+                            }
+                            list.add(s)
+                            q += 4 + len
+                        }
+                        if (ok && looksLikeTag(raw, q)) return Tbl("MSG1", p, q, list, true)
+                    }
+                }
+                p = indexOf(raw, "MSG1", p + 1)
+            }
+            return null
+        }
+
+        private fun hex(data: ByteArray): String =
+            data.take(4).joinToString(" ") { String.format("%02x", it.toInt() and 0xff) }
+
         fun parse(data: ByteArray): AinFile {
             val raw: ByteArray
-            val compressed: Boolean
+            val container: Int
             val head = if (data.size >= 4) String(data, 0, 4, Charsets.ISO_8859_1) else ""
-            if (data.size > 16 && data[0] == 0x41.toByte() && data[1] == 0x49.toByte() && data[2] == 0x32.toByte()) {
+            if (data.size > 16 && head.startsWith("AI2")) {
                 val usize = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).getInt(8)
                 val buf = ByteArray(usize)
                 val inf = Inflater()
@@ -145,41 +214,45 @@ class AinFile private constructor(
                 inf.end()
                 require(off == usize) { "Falha ao descomprimir o .ain" }
                 raw = buf
-                compressed = true
+                container = C_AI2
             } else if (head == "VERS") {
                 raw = data
-                compressed = false
+                container = C_RAW
+            } else if (head == "AINI") {
+                raw = Ciphers.rotDecrypt(data)
+                container = C_ROT
+            } else if (data.size > 16 && String(Ciphers.mtXor(data.copyOf(8)), 0, 4, Charsets.ISO_8859_1) == "VERS") {
+                raw = Ciphers.mtXor(data)
+                container = C_MT
             } else {
-                val shown = head.filter { it.code in 32..126 }
-                throw IllegalArgumentException("Formato não reconhecido (o arquivo começa com \"$shown\"). O app lê arquivos .ain da AliceSoft.")
+                throw IllegalArgumentException(
+                    "Formato de .ain não reconhecido (primeiros bytes: ${hex(data)}). " +
+                        "O app lê System 4 (comprimido, sem compressão e criptografado) e System 3.9."
+                )
             }
 
-            val version = if (raw.size >= 8 && String(raw, 0, 4, Charsets.ISO_8859_1) == "VERS") {
-                ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getInt(4)
-            } else {
-                -1
-            }
+            val version = if (raw.size >= 8 && String(raw, 0, 4, Charsets.ISO_8859_1) == "VERS") int32(raw, 4) else -1
 
-            val msg = readSection(raw, "MSG0") { r, q ->
-                q + 4 <= r.size && NEXT.contains(String(r, q, 4, Charsets.ISO_8859_1))
+            // tabela das falas: MSG0, depois MSG1 (jogos novos), depois MSGI (System 3.9)
+            var msg = readNull(raw, "MSG0") { r, q -> looksLikeTag(r, q) }
+            if (msg == null) msg = readMsg1(raw)
+            if (msg == null && container == C_ROT) {
+                msg = readNull(raw, "MSGI") { r, q -> q == r.size || looksLikeTag(r, q) }
             }
             if (msg == null) {
-                if (indexOf(raw, "MSG1", 0) >= 0) {
-                    throw IllegalArgumentException(
-                        "Este .ain (versão $version) parece guardar as falas na seção MSG1, que o app ainda não lê. " +
-                            "Me mande o arquivo para eu adicionar o suporte."
-                    )
-                }
-                throw IllegalArgumentException("Não achei a seção de falas (MSG0) neste .ain (versão $version).")
+                throw IllegalArgumentException(
+                    "Não achei as falas neste .ain (versão $version). Procurei as seções MSG0, MSG1 e MSGI. " +
+                        "Me mande o arquivo para eu adicionar o suporte."
+                )
             }
-            // textos do sistema (opcional)
-            val str = readSection(raw, "STR0") { r, q -> q == r.size || looksLikeTag(r, q) }
-            val usable = str != null && (str.tagPos + 8 >= msg.end || str.end <= msg.tagPos)
-            return if (str != null && usable) {
-                AinFile(raw, msg.tagPos, msg.end, msg.list, str.tagPos, str.end, str.list, compressed, version)
-            } else {
-                AinFile(raw, msg.tagPos, msg.end, msg.list, -1, -1, emptyList(), compressed, version)
+
+            // textos do sistema (opcional, só System 4)
+            var str: Tbl? = null
+            if (container != C_ROT) {
+                val s = readNull(raw, "STR0") { r, q -> q == r.size || looksLikeTag(r, q) }
+                if (s != null && (s.tagPos >= msg.end || s.end <= msg.tagPos)) str = s
             }
+            return AinFile(raw, msg, str, container, version)
         }
 
         private fun indexOf(a: ByteArray, s: String, from: Int): Int {

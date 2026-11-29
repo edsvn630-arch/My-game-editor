@@ -1,6 +1,13 @@
 # Alice Editor
 
-Editor de falas dos jogos da AliceSoft (.ain, System 4) para Android. Versão 1.0.0 (primeiro release).
+Editor de falas dos jogos da AliceSoft (.ain, System 4) para Android. Versão 1.0.1.
+
+## Formatos de .ain aceitos
+
+- System 4 comprimido (AI2), sem compressão (VERS) e **criptografado** (jogos mais antigos, como Sengoku Rance)
+- Falas na seção MSG0 (versões até 6) ou MSG1 (jogos novos, como Rance IX/X)
+- System 3.9 (AINI): só as mensagens da seção MSGI
+- O texto das versões ainda mais antigas (System 1 a 3) fica nos arquivos de cenário (.ALD), não no .ain
 
 ## Recursos
 
