@@ -25,8 +25,18 @@ class AinFile private constructor(
     val version: Int
 ) {
 
-    /** Tabela de textos: tagPos = posição da etiqueta; os textos vão de tagPos+8 até end. */
-    class Tbl(val tag: String, val tagPos: Int, val end: Int, val list: List<ByteArray>, val obf: Boolean)
+    /**
+     * Tabela de textos: tagPos = posição da etiqueta; os textos vão de tagPos+dataOffset até end.
+     * dataOffset é 8 (etiqueta + quantidade) ou 12 na MSG1, que tem um campo extra depois da quantidade.
+     */
+    class Tbl(
+        val tag: String,
+        val tagPos: Int,
+        val end: Int,
+        val list: List<ByteArray>,
+        val obf: Boolean,
+        val dataOffset: Int
+    )
 
     val originals: List<ByteArray> get() = msg.list
     val strOriginals: List<ByteArray> get() = str?.list ?: emptyList()
@@ -69,8 +79,8 @@ class AinFile private constructor(
      */
     fun build(translations: Array<String?>, strip: Boolean = true, sys: Array<String?>? = null): ByteArray {
         val parts = ArrayList<Triple<Int, Int, ByteArray>>()
-        parts.add(Triple(msg.tagPos + 8, msg.end, encodeTable(msg, translations, strip)))
-        if (str != null) parts.add(Triple(str.tagPos + 8, str.end, encodeTable(str, sys, strip)))
+        parts.add(Triple(msg.tagPos + msg.dataOffset, msg.end, encodeTable(msg, translations, strip)))
+        if (str != null) parts.add(Triple(str.tagPos + str.dataOffset, str.end, encodeTable(str, sys, strip)))
         parts.sortBy { it.first }
 
         val out = ByteArrayOutputStream(raw.size + 1_000_000)
@@ -150,7 +160,7 @@ class AinFile private constructor(
                             list.add(raw.copyOfRange(q, e))
                             q = e + 1
                         }
-                        if (ok && accept(raw, q)) return Tbl(tag, p, q, list, false)
+                        if (ok && accept(raw, q)) return Tbl(tag, p, q, list, false, 8)
                     }
                 }
                 p = indexOf(raw, tag, p + 1)
@@ -158,15 +168,18 @@ class AinFile private constructor(
             return null
         }
 
-        /** MSG1 (jogos mais novos): quantidade + [tamanho + texto embaralhado] para cada fala. */
+        /**
+         * MSG1 (jogos novos): "MSG1", quantidade, um campo extra de 4 bytes e, para cada fala,
+         * tamanho + texto embaralhado (cada byte somado a 0x60 e à sua posição).
+         */
         private fun readMsg1(raw: ByteArray): Tbl? {
             var p = indexOf(raw, "MSG1", 0)
             while (p >= 0) {
-                if (p + 8 <= raw.size) {
+                if (p + 12 <= raw.size) {
                     val n = int32(raw, p + 4)
                     if (n in 1..2_000_000) {
                         val list = ArrayList<ByteArray>(n)
-                        var q = p + 8
+                        var q = p + 12
                         var ok = true
                         for (k in 0 until n) {
                             if (q + 4 > raw.size) {
@@ -185,7 +198,7 @@ class AinFile private constructor(
                             list.add(s)
                             q += 4 + len
                         }
-                        if (ok && looksLikeTag(raw, q)) return Tbl("MSG1", p, q, list, true)
+                        if (ok && looksLikeTag(raw, q)) return Tbl("MSG1", p, q, list, true, 12)
                     }
                 }
                 p = indexOf(raw, "MSG1", p + 1)
