@@ -52,6 +52,11 @@
             android:label="Textos do sistema" />
 
         <activity
+            android:name=".GlossaryActivity"
+            android:exported="false"
+            android:label="Glossário" />
+
+        <activity
             android:name=".AutoTranslateActivity"
             android:exported="false"
             android:label="Tradução automática" />

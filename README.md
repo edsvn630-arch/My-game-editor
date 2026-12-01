@@ -1,6 +1,6 @@
 # Alice Editor
 
-Editor de falas dos jogos da AliceSoft (.ain, System 4) para Android. Versão 1.0.1.
+Editor de falas dos jogos da AliceSoft (.ain, System 4) para Android. Versão 1.0.3.
 
 ## Formatos de .ain aceitos
 
@@ -15,11 +15,13 @@ Editor de falas dos jogos da AliceSoft (.ain, System 4) para Android. Versão 1.
 - Salvar direto na pasta do jogo (escolhe a pasta uma vez; guarda cópia .bak do arquivo original)
 - Opções rápidas acima da busca: limite de caracteres, só não traduzidas, remover acentos e "ç", falas vazias
 - Importar/exportar CSV (colunas: ID, Original, Tradução; o ID é o número da fala, começando em 0)
-- Limite de caracteres geral e por fala; avisa quando a tradução passa do limite
+- Limite de caracteres por jogo (e por fala); avisa quando a tradução passa do limite
 - Problemas e reajuste: lista o que pode dar erro no jogo e redistribui as palavras nas mesmas linhas do trecho
 - Falas repetidas, localizar e substituir, e tradução automática (Google Tradutor, online), cada uma na sua tela
 - Textos do sistema: vê e edita todos os textos do .ain (menus, escolhas, mensagens), não só as falas de diálogo
 - Tradução automática entre qualquer par de idiomas do Google Tradutor, também na janela de edição de cada fala
+- Glossário por jogo: a tradução automática usa sempre a sua forma para nomes, golpes e itens, e dá para conferir onde a tradução não seguiu
+- Backup e restauração do projeto (completo, com o .ain, ou só as traduções)
 - Marcar falas para revisar (⚑), rascunhos automáticos e tela de progresso por trecho do jogo
 - Um projeto por jogo: as traduções de cada .ain ficam separadas
 - Modo ao vivo: botão flutuante sobre o jogo; lê a tela com PaddleOCR (modelos de ~12 MB baixados uma vez, depois funciona offline), acha a fala no .ain e abre a edição na cena certa

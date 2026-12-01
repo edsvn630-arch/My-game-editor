@@ -31,6 +31,7 @@ class ProblemsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         title = "Problemas e reajuste"
         adapter = Adapter()
+        filter = intent.getIntExtra("filter", 0)
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -57,6 +58,7 @@ class ProblemsActivity : AppCompatActivity() {
 
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
+        spinner.setSelection(filter)
         filterCard.addView(spinner)
         root.addView(filterCard, Ui.lp(this, Ui.MATCH, Ui.WRAP, 12, 0, 12, 6))
 

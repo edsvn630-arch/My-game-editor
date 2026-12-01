@@ -9,6 +9,7 @@ object Check {
     const val INCOMPLETA = 5
     const val RASCUNHO = 6
     const val MARCADA = 7
+    const val GLOSSARIO = 8
 
     val names = arrayOf(
         "Todos",
@@ -18,7 +19,8 @@ object Check {
         "Caracteres que viram ?",
         "Fala incompleta",
         "Rascunho automático (revisar)",
-        "Marcada para revisar"
+        "Marcada para revisar",
+        "Glossário"
     )
 
     class Problem(val idx: Int, val kind: Int, val info: String)
@@ -74,6 +76,33 @@ object Check {
         }
         for (i in Store.flags.indices) {
             if (Store.flags[i]) out.add(Problem(i, MARCADA, "marcada por você"))
+        }
+
+        // glossário: o termo aparece no original do trecho, mas a tradução não usa a forma definida
+        val terms = Store.glossary.filter { it.term.isNotBlank() && it.target.isNotBlank() }
+        if (terms.isNotEmpty()) {
+            val rxs = terms.map {
+                Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(it.term) + "(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+            }
+            for (u in Store.units()) {
+                var first = -1
+                val so = StringBuilder()
+                val st = StringBuilder()
+                for (i in u) {
+                    so.append(orig[i]).append(' ')
+                    val t = trans[i]
+                    if (t != null) {
+                        if (first < 0) first = i
+                        st.append(t).append(' ')
+                    }
+                }
+                if (first < 0) continue
+                for ((k, e) in terms.withIndex()) {
+                    if (rxs[k].containsMatchIn(so) && !st.contains(e.target, ignoreCase = true)) {
+                        out.add(Problem(first, GLOSSARIO, "\"${e.term}\" deveria virar \"${e.target}\""))
+                    }
+                }
+            }
         }
         out.sortBy { it.idx }
         return out

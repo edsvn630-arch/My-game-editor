@@ -3,6 +3,9 @@ package com.aintradutor.app
 import android.content.Context
 import java.io.File
 
+/** Um termo do glossário: o que aparece no texto original e como deve ficar na tradução. */
+class Gloss(var term: String, var target: String)
+
 /** Estado compartilhado entre as telas, o modo ao vivo e o serviço. Cada jogo é um "projeto". */
 object Store {
     var ain: AinFile? = null
@@ -23,6 +26,7 @@ object Store {
     var projectId: String = "" // projeto (jogo) atual
     var srcLang: String = "en" // idioma de origem da tradução automática
     var tgtLang: String = "pt" // idioma de destino
+    val glossary = ArrayList<Gloss>() // glossário do projeto atual
 
     private var keys: Array<String> = emptyArray()
     private var unitsCache: List<IntArray>? = null
@@ -39,6 +43,7 @@ object Store {
         flags = BooleanArray(originals.size)
         sOriginals = Array(f.strOriginals.size) { String(f.strOriginals[it], AinFile.CP932) }
         sTrans = arrayOfNulls(sOriginals.size)
+        glossary.clear()
         undo = null
         unitsCache = null
     }
@@ -82,10 +87,18 @@ object Store {
         val d = dirOf(ctx, projectId)
         val meta = File(d, "meta.txt")
         if (meta.exists() && meta.readText().trim().toIntOrNull() != originals.size) return 0
+        return applySidecars { name ->
+            val f = File(d, name)
+            if (f.exists()) f.readText() else null
+        }
+    }
+
+    /** Preenche traduções, limites, marcas, rascunhos, textos do sistema e glossário a partir de textos. */
+    private fun applySidecars(read: (String) -> String?): Int {
         var count = 0
-        val t = File(d, "trans.csv")
-        if (t.exists()) {
-            for (r in Csv.parse(t.readText())) {
+        val t = read("trans.csv")
+        if (t != null) {
+            for (r in Csv.parse(t)) {
                 val id = r.getOrNull(0)?.trim()?.toIntOrNull() ?: continue
                 val s = r.getOrNull(1) ?: continue
                 if (id in trans.indices && s.isNotEmpty()) {
@@ -94,43 +107,87 @@ object Store {
                 }
             }
         }
-        val lf = File(d, "limits.csv")
-        if (lf.exists()) {
-            for (r in Csv.parse(lf.readText())) {
+        val lf = read("limits.csv")
+        if (lf != null) {
+            for (r in Csv.parse(lf)) {
                 val id = r.getOrNull(0)?.trim()?.toIntOrNull() ?: continue
                 val v = r.getOrNull(1)?.trim()?.toIntOrNull() ?: continue
                 if (id in limits.indices && v > 0) limits[id] = v
             }
         }
-        val df = File(d, "drafts.csv")
-        if (df.exists()) {
-            for (line in df.readLines()) {
+        val df = read("drafts.csv")
+        if (df != null) {
+            for (line in df.lines()) {
                 val id = line.trim().toIntOrNull() ?: continue
                 if (id in drafts.indices) drafts[id] = true
             }
         }
-        val ff = File(d, "flags.csv")
-        if (ff.exists()) {
-            for (line in ff.readLines()) {
+        val ff = read("flags.csv")
+        if (ff != null) {
+            for (line in ff.lines()) {
                 val id = line.trim().toIntOrNull() ?: continue
                 if (id in flags.indices) flags[id] = true
             }
         }
-        val sf = File(d, "sys_trans.csv")
-        if (sf.exists()) {
-            for (r in Csv.parse(sf.readText())) {
+        val sf = read("sys_trans.csv")
+        if (sf != null) {
+            for (r in Csv.parse(sf)) {
                 val id = r.getOrNull(0)?.trim()?.toIntOrNull() ?: continue
                 val s = r.getOrNull(1) ?: continue
                 if (id in sTrans.indices && s.isNotEmpty()) sTrans[id] = s
             }
         }
+        val gf = read("glossary.csv")
+        if (gf != null) {
+            glossary.clear()
+            for ((k, r) in Csv.parse(gf).withIndex()) {
+                val term = r.getOrNull(0) ?: continue
+                val tg = r.getOrNull(1) ?: continue
+                if (k == 0 && term == "Termo") continue
+                if (term.isNotBlank()) glossary.add(Gloss(term, tg))
+            }
+        }
         return count
+    }
+
+    /** Os arquivos do projeto como texto (usados ao salvar no disco e nos backups). */
+    private fun sidecarTexts(): List<Pair<String, String>> {
+        val tr = StringBuilder("ID,Traducao\n")
+        for (i in trans.indices) {
+            val t = trans[i]
+            if (t != null) tr.append(i).append(',').append(Csv.escape(t)).append('\n')
+        }
+        val lm = StringBuilder("ID,Limite\n")
+        for (i in limits.indices) if (limits[i] > 0) lm.append(i).append(',').append(limits[i]).append('\n')
+        val dr = StringBuilder()
+        for (i in drafts.indices) if (drafts[i] && trans[i] != null) dr.append(i).append('\n')
+        val fl = StringBuilder()
+        for (i in flags.indices) if (flags[i]) fl.append(i).append('\n')
+        val sy = StringBuilder("ID,Traducao\n")
+        for (i in sTrans.indices) {
+            val t = sTrans[i]
+            if (t != null) sy.append(i).append(',').append(Csv.escape(t)).append('\n')
+        }
+        val gl = StringBuilder("Termo,Traducao\n")
+        for (g in glossary) gl.append(Csv.escape(g.term)).append(',').append(Csv.escape(g.target)).append('\n')
+        return listOf(
+            "trans.csv" to tr.toString(),
+            "limits.csv" to lm.toString(),
+            "drafts.csv" to dr.toString(),
+            "flags.csv" to fl.toString(),
+            "sys_trans.csv" to sy.toString(),
+            "glossary.csv" to gl.toString()
+        )
     }
 
     private fun loadGamePrefs(ctx: Context) {
         val p = prefs(ctx)
         gameDir = p.getString("gdir_$projectId", null)
         gameName = p.getString("gname_$projectId", "") ?: ""
+        // limite e idiomas são guardados por jogo (se ainda não houver, usa o valor antigo/geral)
+        globalLimit = p.getInt("limit_$projectId", p.getInt("limit", 50))
+        srcLang = p.getString("src_$projectId", null) ?: (p.getString("src", "en") ?: "en")
+        tgtLang = p.getString("tgt_$projectId", null) ?: (p.getString("tgt", "pt") ?: "pt")
     }
 
     /**
@@ -193,6 +250,7 @@ object Store {
             flags = BooleanArray(0)
             sOriginals = emptyArray()
             sTrans = arrayOfNulls(0)
+            glossary.clear()
             unitsCache = null
             projectId = ""
             prefs(ctx).edit().remove("project").apply()
@@ -204,29 +262,7 @@ object Store {
         if (projectId.isEmpty() || ain == null) return
         val d = dirOf(ctx, projectId)
         d.mkdirs()
-        val sb = StringBuilder("ID,Traducao\n")
-        for (i in trans.indices) {
-            val t = trans[i]
-            if (t != null) sb.append(i).append(',').append(Csv.escape(t)).append('\n')
-        }
-        File(d, "trans.csv").writeText(sb.toString())
-        val lb = StringBuilder("ID,Limite\n")
-        for (i in limits.indices) {
-            if (limits[i] > 0) lb.append(i).append(',').append(limits[i]).append('\n')
-        }
-        File(d, "limits.csv").writeText(lb.toString())
-        val db = StringBuilder()
-        for (i in drafts.indices) if (drafts[i] && trans[i] != null) db.append(i).append('\n')
-        File(d, "drafts.csv").writeText(db.toString())
-        val fb = StringBuilder()
-        for (i in flags.indices) if (flags[i]) fb.append(i).append('\n')
-        File(d, "flags.csv").writeText(fb.toString())
-        val sb2 = StringBuilder("ID,Traducao\n")
-        for (i in sTrans.indices) {
-            val t = sTrans[i]
-            if (t != null) sb2.append(i).append(',').append(Csv.escape(t)).append('\n')
-        }
-        File(d, "sys_trans.csv").writeText(sb2.toString())
+        for ((name, text) in sidecarTexts()) File(d, name).writeText(text)
         File(d, "meta.txt").writeText(originals.size.toString())
     }
 
@@ -245,18 +281,14 @@ object Store {
     fun loadPrefs(ctx: Context) {
         migrateLegacy(ctx)
         val p = prefs(ctx)
-        globalLimit = p.getInt("limit", 50)
         stripAccents = p.getBoolean("strip", true)
         showEmpty = p.getBoolean("empty", false)
-        srcLang = p.getString("src", "en") ?: "en"
-        tgtLang = p.getString("tgt", "pt") ?: "pt"
         if (projectId.isEmpty()) projectId = p.getString("project", "") ?: ""
         loadGamePrefs(ctx)
     }
 
     fun savePrefs(ctx: Context) {
         val e = prefs(ctx).edit()
-            .putInt("limit", globalLimit)
             .putBoolean("strip", stripAccents)
             .putBoolean("empty", showEmpty)
             .putString("src", srcLang)
@@ -265,8 +297,108 @@ object Store {
             e.putString("project", projectId)
                 .putString("gdir_$projectId", gameDir)
                 .putString("gname_$projectId", gameName)
+                .putInt("limit_$projectId", globalLimit)
+                .putString("src_$projectId", srcLang)
+                .putString("tgt_$projectId", tgtLang)
         }
         e.apply()
+    }
+
+    // ---------- backup e restauração do projeto ----------
+
+    private fun kvOf(text: String?): Map<String, String> {
+        val m = HashMap<String, String>()
+        if (text == null) return m
+        for (line in text.lines()) {
+            val i = line.indexOf('=')
+            if (i > 0) m[line.substring(0, i)] = line.substring(i + 1).trim()
+        }
+        return m
+    }
+
+    /** Grava um backup (zip). full = inclui também o arquivo .ain, para restaurar sem ter o original. */
+    fun exportBackup(ctx: Context, out: java.io.OutputStream, full: Boolean) {
+        val zip = java.util.zip.ZipOutputStream(out)
+        fun put(name: String, bytes: ByteArray) {
+            zip.putNextEntry(java.util.zip.ZipEntry(name))
+            zip.write(bytes)
+            zip.closeEntry()
+        }
+        val info = "app=AliceEditor\nformat=1\nproject=$projectId\nmessages=${originals.size}\n" +
+            "strings=${sOriginals.size}\nlimit=$globalLimit\nsrc=$srcLang\ntgt=$tgtLang\ngamename=$gameName\n"
+        put("backup.txt", info.toByteArray(Charsets.UTF_8))
+        for ((name, text) in sidecarTexts()) put(name, text.toByteArray(Charsets.UTF_8))
+        if (full) put("current.ain", File(dirOf(ctx, projectId), "current.ain").readBytes())
+        zip.finish()
+    }
+
+    /** Lê o conteúdo de um backup (nome do arquivo → bytes). */
+    fun readBackup(ins: java.io.InputStream): Map<String, ByteArray> {
+        val zip = java.util.zip.ZipInputStream(ins)
+        val m = HashMap<String, ByteArray>()
+        while (true) {
+            val e = zip.nextEntry ?: break
+            m[e.name] = zip.readBytes()
+            zip.closeEntry()
+        }
+        return m
+    }
+
+    fun backupSummary(files: Map<String, ByteArray>): String {
+        val kv = kvOf(files["backup.txt"]?.toString(Charsets.UTF_8))
+        require(kv["app"] == "AliceEditor") { "Este arquivo não é um backup do Alice Editor." }
+        var n = 0
+        val t = files["trans.csv"]?.toString(Charsets.UTF_8)
+        if (t != null) for (r in Csv.parse(t)) if (r.getOrNull(0)?.trim()?.toIntOrNull() != null) n++
+        val g = files["glossary.csv"]?.toString(Charsets.UTF_8)
+        var terms = 0
+        if (g != null) terms = maxOf(0, Csv.parse(g).size - 1)
+        return "Projeto: ${kv["project"]}\n$n falas traduzidas • $terms termos no glossário\n" +
+            if (files.containsKey("current.ain")) "Contém o arquivo .ain" else "Só as traduções (precisa do mesmo .ain aberto)"
+    }
+
+    /** Restaura um backup. Devolve uma mensagem para mostrar. */
+    fun importBackup(ctx: Context, files: Map<String, ByteArray>): String {
+        val kv = kvOf(files["backup.txt"]?.toString(Charsets.UTF_8))
+        require(kv["app"] == "AliceEditor") { "Este arquivo não é um backup do Alice Editor." }
+        val read: (String) -> String? = { name -> files[name]?.toString(Charsets.UTF_8) }
+        val ainBytes = files["current.ain"]
+        if (ainBytes != null) {
+            val f = AinFile.parse(ainBytes)
+            apply(f)
+            projectId = sanitize(kv["project"] ?: "restaurado")
+            val d = dirOf(ctx, projectId)
+            d.mkdirs()
+            File(d, "current.ain").writeBytes(ainBytes)
+            val n = applySidecars(read)
+            kv["limit"]?.toIntOrNull()?.let { globalLimit = it }
+            kv["src"]?.let { srcLang = it }
+            kv["tgt"]?.let { tgtLang = it }
+            gameName = kv["gamename"] ?: ""
+            gameDir = null // a permissão da pasta do jogo não vai junto: escolha a pasta de novo
+            persist(ctx)
+            savePrefs(ctx)
+            return "Projeto \"$projectId\" restaurado: $n falas traduzidas."
+        }
+        if (ain == null) return "Abra primeiro o .ain deste jogo: este backup guarda só as traduções."
+        val msgs = kv["messages"]?.toIntOrNull()
+        if (msgs != originals.size) {
+            return "Este backup é de um .ain com $msgs falas, mas o que está aberto tem ${originals.size}."
+        }
+        trans = arrayOfNulls(originals.size)
+        limits = IntArray(originals.size)
+        drafts = BooleanArray(originals.size)
+        flags = BooleanArray(originals.size)
+        sTrans = arrayOfNulls(sOriginals.size)
+        glossary.clear()
+        undo = null
+        val n = applySidecars(read)
+        kv["limit"]?.toIntOrNull()?.let { globalLimit = it }
+        kv["src"]?.let { srcLang = it }
+        kv["tgt"]?.let { tgtLang = it }
+        persist(ctx)
+        savePrefs(ctx)
+        return "Traduções restauradas no projeto \"$projectId\": $n falas."
     }
 
     // ---------- limites e traduções ----------

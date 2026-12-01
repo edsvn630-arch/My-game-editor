@@ -88,6 +88,13 @@ class MainActivity : AppCompatActivity() {
     private val pickGameDir = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) onGameDirPicked(uri)
     }
+    private var backupFull = true
+    private val createBackup = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) doBackup(uri)
+    }
+    private val openBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) readBackupFile(uri)
+    }
     private val requestNotif = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
         askCapture()
     }
@@ -333,8 +340,13 @@ class MainActivity : AppCompatActivity() {
         list.addView(item(R.drawable.ic_list, "Textos do sistema (todo o .ain)") {
             if (need()) startActivity(Intent(this, SysTextActivity::class.java))
         })
+        list.addView(item(R.drawable.ic_book, "Glossário") {
+            if (need()) startActivity(Intent(this, GlossaryActivity::class.java))
+        })
         list.addView(divider(16))
         list.addView(item(R.drawable.ic_layers, "Projetos (um por jogo)…") { showProjects() })
+        list.addView(item(R.drawable.ic_backup, "Backup do projeto…") { askBackup() })
+        list.addView(item(R.drawable.ic_restore, "Restaurar backup…") { openBackup.launch(arrayOf("*/*")) })
         list.addView(item(R.drawable.ic_info, "Informações do .ain") { showInfo() })
 
         val sv = ScrollView(this)
@@ -391,6 +403,84 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ======================= informações, projetos, limite =======================
+
+    // ======================= backup e restauração =======================
+
+    private fun askBackup() {
+        if (!need()) return
+        AlertDialog.Builder(this)
+            .setTitle("Backup de \"${Store.projectId}\"")
+            .setItems(
+                arrayOf(
+                    "Completo (traduções + o arquivo .ain)",
+                    "Só as traduções (arquivo leve)"
+                )
+            ) { _, which ->
+                backupFull = which == 0
+                createBackup.launch(Store.projectId + "_backup.zip")
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun doBackup(uri: Uri) {
+        status.text = "Gerando backup..."
+        val full = backupFull
+        Thread {
+            try {
+                Store.persist(applicationContext)
+                var size = 0
+                contentResolver.openOutputStream(uri, "wt")!!.use { Store.exportBackup(applicationContext, it, full) }
+                contentResolver.openInputStream(uri)?.use { size = it.available() / 1024 }
+                runOnUiThread {
+                    refresh()
+                    toast("Backup salvo" + if (size > 0) " ($size KB)" else "")
+                }
+            } catch (e: Throwable) {
+                runOnUiThread {
+                    refresh()
+                    toast("Erro no backup: ${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun readBackupFile(uri: Uri) {
+        status.text = "Lendo backup..."
+        Thread {
+            try {
+                val files = contentResolver.openInputStream(uri)!!.use { Store.readBackup(it) }
+                val summary = Store.backupSummary(files)
+                runOnUiThread {
+                    refresh()
+                    AlertDialog.Builder(this)
+                        .setTitle("Restaurar este backup?")
+                        .setMessage(summary + "\n\nIsso substitui as traduções do projeto correspondente.")
+                        .setPositiveButton("Restaurar") { _, _ ->
+                            status.text = "Restaurando..."
+                            Thread {
+                                val msg = try {
+                                    Store.importBackup(applicationContext, files)
+                                } catch (e: Throwable) {
+                                    "Erro ao restaurar: ${e.message}"
+                                }
+                                runOnUiThread {
+                                    refresh()
+                                    toast(msg)
+                                }
+                            }.start()
+                        }
+                        .setNegativeButton("Cancelar", null)
+                        .show()
+                }
+            } catch (e: Throwable) {
+                runOnUiThread {
+                    refresh()
+                    toast("Não consegui ler o backup: ${e.message}")
+                }
+            }
+        }.start()
+    }
 
     private fun showInfo() {
         val f = Store.ain
@@ -459,8 +549,8 @@ class MainActivity : AppCompatActivity() {
         box.setPadding(dp(20), dp(8), dp(20), 0)
         box.addView(et, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         AlertDialog.Builder(this)
-            .setTitle("Limite de caracteres por linha")
-            .setMessage("Vale para as falas que não têm limite próprio. Use 0 para desligar.")
+            .setTitle("Limite de caracteres deste jogo")
+            .setMessage("Vale para as falas deste jogo que não têm limite próprio. Cada jogo guarda o seu. Use 0 para desligar.")
             .setView(box)
             .setPositiveButton("OK") { _, _ ->
                 Store.globalLimit = et.text.toString().trim().toIntOrNull() ?: 0

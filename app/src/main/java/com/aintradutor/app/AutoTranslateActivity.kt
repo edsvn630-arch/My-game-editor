@@ -1,6 +1,8 @@
 package com.aintradutor.app
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.WindowManager
 import android.widget.EditText
@@ -20,8 +22,26 @@ class AutoTranslateActivity : AppCompatActivity() {
     private lateinit var btnSrc: android.widget.Button
     private lateinit var btnTgt: android.widget.Button
 
-    @Volatile
-    private var stopFlag = false
+    private val handler = Handler(Looper.getMainLooper())
+    private var wasRunning = false
+
+    // atualiza o progresso na tela enquanto ela estiver aberta
+    private val tick = object : Runnable {
+        override fun run() {
+            info.text = AutoJob.summary()
+            if (AutoJob.running) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                wasRunning = true
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (wasRunning) {
+                    wasRunning = false
+                    refreshStatus()
+                }
+            }
+            handler.postDelayed(this, 500)
+        }
+    }
 
     private fun dp(v: Int) = Ui.dp(this, v)
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
@@ -45,7 +65,8 @@ class AutoTranslateActivity : AppCompatActivity() {
             Ui.secondary(
                 this,
                 "Traduz os trechos que ainda não têm nenhuma tradução e deixa como rascunho para você revisar " +
-                    "(aparecem em laranja e em Problemas e reajuste). Precisa de internet."
+                    "(aparecem em laranja e em Problemas e reajuste). Precisa de internet. " +
+                    "A tradução continua em segundo plano se você sair desta tela."
             ),
             Ui.lp(this, Ui.WRAP, Ui.WRAP, 0, 4, 0, 10)
         )
@@ -91,8 +112,13 @@ class AutoTranslateActivity : AppCompatActivity() {
         card.addView(etCount, Ui.lp(this, Ui.MATCH, dp(48), 0, 0, 0, 8))
 
         val row = LinearLayout(this)
-        row.addView(Ui.button(this, "Traduzir", true) { run() }, Ui.lp(this, 0, Ui.WRAP, 0, 0, 6, 0, 1f))
-        row.addView(Ui.button(this, "Parar", false) { stopFlag = true }, Ui.lp(this, 0, Ui.WRAP, 0, 0, 0, 0, 1f))
+        row.addView(Ui.button(this, "Traduzir", true) { startJob() }, Ui.lp(this, 0, Ui.WRAP, 0, 0, 6, 0, 1f))
+        row.addView(
+            Ui.button(this, "Parar", false) {
+                if (AutoJob.running) AutoJob.stop = true
+            },
+            Ui.lp(this, 0, Ui.WRAP, 0, 0, 0, 0, 1f)
+        )
         card.addView(row)
         info = Ui.secondary(this, "")
         card.addView(info, Ui.lp(this, Ui.WRAP, Ui.WRAP, 0, 8, 0, 0))
@@ -109,6 +135,14 @@ class AutoTranslateActivity : AppCompatActivity() {
         Store.restore(applicationContext)
         langLabels()
         refreshStatus()
+        wasRunning = AutoJob.running
+        handler.post(tick)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        handler.removeCallbacks(tick)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     private fun refreshStatus() {
@@ -124,52 +158,13 @@ class AutoTranslateActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun run() {
+    private fun startJob() {
         if (Store.ain == null) {
             toast("Abra um .ain primeiro")
             return
         }
         val from = etFrom.text.toString().trim().toIntOrNull() ?: 0
         val count = etCount.text.toString().trim().toIntOrNull() ?: 100
-        stopFlag = false
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        info.text = "Conectando ao Google Tradutor..."
-        Thread {
-            try {
-                Auto.ensureReady()
-                val todo = ArrayList<IntArray>()
-                for (u in Store.units()) {
-                    if (u[0] < from) continue
-                    if (u.all { Store.trans[it] == null }) {
-                        todo.add(u)
-                        if (todo.size >= count) break
-                    }
-                }
-                var done = 0
-                for (u in todo) {
-                    if (stopFlag) break
-                    Auto.translateUnit(u)
-                    done++
-                    if (done % 5 == 0) {
-                        val progress = done
-                        runOnUiThread { info.text = "Traduzindo... $progress / ${todo.size}" }
-                    }
-                    if (done % 50 == 0) Store.persist(applicationContext)
-                }
-                Store.persist(applicationContext)
-                val total = done
-                runOnUiThread {
-                    info.text = "Pronto: $total trechos traduzidos como rascunho. " +
-                        "Revise em Problemas e reajuste > Rascunho automático."
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                    refreshStatus()
-                }
-            } catch (e: Throwable) {
-                runOnUiThread {
-                    info.text = "Erro: ${e.message}. Confira a conexão com a internet e tente de novo."
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
-            }
-        }.start()
+        if (!AutoJob.start(this, from, count)) toast("Já está traduzindo. Use Parar para interromper.")
     }
 }

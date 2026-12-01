@@ -82,8 +82,32 @@ object Auto {
         return parts.joinToString(" ") { request(it) }
     }
 
+    private fun glossRegex(term: String) =
+        Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(term) + "(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+
+    /**
+     * Glossário: antes de traduzir, troca cada termo do glossário por um código (QZ0ZQ, QZ1ZQ...),
+     * que o Google deixa como está; depois da tradução, troca o código pela tradução que você definiu.
+     */
+    private fun translateGlossary(text: String): String {
+        val g = Store.glossary.filter { it.term.isNotBlank() }.sortedByDescending { it.term.length }
+        if (g.isEmpty()) return translateText(text)
+        var t = text
+        val back = ArrayList<Pair<Regex, String>>()
+        for ((k, e) in g.withIndex()) {
+            val rx = glossRegex(e.term)
+            if (!rx.containsMatchIn(t)) continue
+            val token = "QZ" + k + "ZQ"
+            t = rx.replace(t, token)
+            back.add(Regex(token, RegexOption.IGNORE_CASE) to e.target)
+        }
+        var out = translateText(t)
+        for ((rx, target) in back) out = rx.replace(out, Regex.escapeReplacement(target))
+        return out
+    }
+
     /** Traduz um texto avulso (por exemplo, um texto do sistema). */
-    fun translate(text: String): String = translateText(text)
+    fun translate(text: String): String = translateGlossary(text)
 
     private fun plain(s: String): String {
         var t = s
@@ -118,10 +142,10 @@ object Auto {
     /** Sugestão para UMA fala: traduz o trecho inteiro (melhor contexto) e devolve só a linha desta fala. */
     fun suggestLine(i: Int): String {
         val orig = Store.originals
-        val u = Store.unitOf(i) ?: return translateText(plain(orig[i]))
+        val u = Store.unitOf(i) ?: return translateGlossary(plain(orig[i]))
         val src = sourceText(u, orig)
         if (src.isBlank()) return ""
-        val out = clean(translateText(src), u, orig)
+        val out = clean(translateGlossary(src), u, orig)
         val r = Wrap.distribute(u, orig, out, { Store.limitOf(it) }, true, Langs.spaceless(Store.tgtLang))
         val lines = r.lines ?: return out
         val k = u.indexOf(i)
@@ -133,7 +157,7 @@ object Auto {
         val orig = Store.originals
         val src = sourceText(unit, orig)
         if (src.isBlank()) return false
-        val out = clean(translateText(src), unit, orig)
+        val out = clean(translateGlossary(src), unit, orig)
         Thread.sleep(120) // evita pedir rápido demais ao Google
         val r = Wrap.distribute(unit, orig, out, { Store.limitOf(it) }, true, Langs.spaceless(Store.tgtLang))
         val lines = r.lines ?: return false
