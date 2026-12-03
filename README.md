@@ -1,6 +1,11 @@
 # Alice Editor
 
-Editor de falas dos jogos da AliceSoft (.ain, System 4) para Android. Versão 1.0.3.
+Editor de falas dos jogos da AliceSoft (.ain, System 4) para Android. Versão 1.0.4.
+
+## Tipos de arquivo
+
+- **JSON**: cada valor de texto vira uma fala editável (as chaves não); ao salvar, só os textos traduzidos são trocados e o resto do arquivo fica igual
+- **.ain** da AliceSoft (abaixo)
 
 ## Formatos de .ain aceitos
 

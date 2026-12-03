@@ -30,6 +30,7 @@ object Check {
         val trans = Store.trans
         val out = ArrayList<Problem>()
         val enc = AinFile.CP932.newEncoder()
+        val isAin = Store.ain?.groupsLines == true
 
         for (i in trans.indices) {
             val t = trans[i] ?: continue
@@ -37,7 +38,7 @@ object Check {
             if (lim > 0 && t.length > lim) out.add(Problem(i, LIMITE, "${t.length}/$lim caracteres"))
 
             val o = orig[i]
-            if (o.isNotEmpty()) {
+            if (isAin && o.isNotEmpty()) {
                 val c = o[0]
                 if ((c == ' ' || c == '`') && !t.startsWith(c)) {
                     out.add(Problem(i, MARCADOR, if (c == ' ') "falta espaço no começo" else "falta crase no começo"))
@@ -45,7 +46,7 @@ object Check {
                 if (o.endsWith("\"") && !t.endsWith("\"")) out.add(Problem(i, MARCADOR, "falta aspas no fim"))
             }
 
-            val shownText = if (strip) AinFile.stripAccents(t) else t
+            val shownText = if (!isAin) "" else if (strip) AinFile.stripAccents(t) else t
             val bad = LinkedHashSet<Char>()
             for (ch in shownText) if (!enc.canEncode(ch)) bad.add(ch)
             if (bad.isNotEmpty()) out.add(Problem(i, CHARS, "caracteres: ${bad.joinToString(" ")}"))

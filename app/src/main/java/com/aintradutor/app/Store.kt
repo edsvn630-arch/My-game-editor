@@ -8,7 +8,8 @@ class Gloss(var term: String, var target: String)
 
 /** Estado compartilhado entre as telas, o modo ao vivo e o serviço. Cada jogo é um "projeto". */
 object Store {
-    var ain: AinFile? = null
+    var ain: Doc? = null // arquivo aberto (.ain ou .json)
+    var hideCodes: Boolean = true // JSON: esconde textos que parecem código/nome de arquivo
     var originals: Array<String> = emptyArray()
     var trans: Array<String?> = arrayOfNulls(0)
     var limits: IntArray = IntArray(0) // limite individual por fala (0 = usa o limite geral)
@@ -34,14 +35,14 @@ object Store {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("ain", Context.MODE_PRIVATE)
 
-    private fun apply(f: AinFile) {
+    private fun apply(f: Doc) {
         ain = f
-        originals = Array(f.originals.size) { String(f.originals[it], AinFile.CP932) }
+        originals = f.texts()
         trans = arrayOfNulls(originals.size)
         limits = IntArray(originals.size)
         drafts = BooleanArray(originals.size)
         flags = BooleanArray(originals.size)
-        sOriginals = Array(f.strOriginals.size) { String(f.strOriginals[it], AinFile.CP932) }
+        sOriginals = f.sysTexts()
         sTrans = arrayOfNulls(sOriginals.size)
         glossary.clear()
         undo = null
@@ -51,6 +52,15 @@ object Store {
     // ---------- projetos (um por jogo) ----------
 
     private fun projectsDir(ctx: Context) = File(ctx.filesDir, "projects")
+
+    /** O arquivo original guardado no projeto (current.ain ou current.json), se existir. */
+    private fun sourceFile(dir: File): File? {
+        val a = File(dir, "current.ain")
+        if (a.exists()) return a
+        val j = File(dir, "current.json")
+        if (j.exists()) return j
+        return null
+    }
     private fun dirOf(ctx: Context, id: String) = File(projectsDir(ctx), id)
 
     fun sanitize(name: String): String {
@@ -61,7 +71,7 @@ object Store {
 
     fun listProjects(ctx: Context): List<String> =
         (projectsDir(ctx).listFiles() ?: emptyArray())
-            .filter { File(it, "current.ain").exists() }
+            .filter { sourceFile(it) != null }
             .map { it.name }
             .sorted()
 
@@ -196,14 +206,19 @@ object Store {
      * Devolve quantas traduções foram retomadas.
      */
     fun load(ctx: Context, data: ByteArray, name: String): Int {
-        val f = AinFile.parse(data)
+        val f = Docs.parse(data, name)
         apply(f)
+        hideCodes = true
         projectId = sanitize(name)
         val d = dirOf(ctx, projectId)
         d.mkdirs()
-        File(d, "current.ain").writeBytes(data)
+        File(d, "current.ain").delete()
+        File(d, "current.json").delete()
+        File(d, "current." + f.kind).writeBytes(data)
         val resumed = readSidecars(ctx)
         loadGamePrefs(ctx)
+        // arquivos de texto (JSON) costumam ter textos longos: começa sem limite de caracteres
+        if (f.kind != "ain" && !prefs(ctx).contains("limit_$projectId")) globalLimit = 0
         persist(ctx)
         savePrefs(ctx)
         return resumed
@@ -215,14 +230,16 @@ object Store {
         migrateLegacy(ctx)
         if (projectId.isEmpty()) projectId = prefs(ctx).getString("project", "") ?: ""
         var d = dirOf(ctx, projectId)
-        if (projectId.isEmpty() || !File(d, "current.ain").exists()) {
+        if (projectId.isEmpty() || sourceFile(d) == null) {
             val l = listProjects(ctx)
             if (l.isEmpty()) return false
             projectId = l[0]
             d = dirOf(ctx, projectId)
         }
         return try {
-            apply(AinFile.parse(File(d, "current.ain").readBytes()))
+            val src = sourceFile(d)!!
+            apply(Docs.parse(src.readBytes(), src.name))
+            hideCodes = true
             readSidecars(ctx)
             loadGamePrefs(ctx)
             true
@@ -328,7 +345,10 @@ object Store {
             "strings=${sOriginals.size}\nlimit=$globalLimit\nsrc=$srcLang\ntgt=$tgtLang\ngamename=$gameName\n"
         put("backup.txt", info.toByteArray(Charsets.UTF_8))
         for ((name, text) in sidecarTexts()) put(name, text.toByteArray(Charsets.UTF_8))
-        if (full) put("current.ain", File(dirOf(ctx, projectId), "current.ain").readBytes())
+        if (full) {
+            val src = sourceFile(dirOf(ctx, projectId))
+            if (src != null) put(src.name, src.readBytes())
+        }
         zip.finish()
     }
 
@@ -354,7 +374,7 @@ object Store {
         var terms = 0
         if (g != null) terms = maxOf(0, Csv.parse(g).size - 1)
         return "Projeto: ${kv["project"]}\n$n falas traduzidas • $terms termos no glossário\n" +
-            if (files.containsKey("current.ain")) "Contém o arquivo .ain" else "Só as traduções (precisa do mesmo .ain aberto)"
+            if (files.containsKey("current.ain") || files.containsKey("current.json")) "Contém o arquivo original" else "Só as traduções (precisa do mesmo arquivo aberto)"
     }
 
     /** Restaura um backup. Devolve uma mensagem para mostrar. */
@@ -362,14 +382,17 @@ object Store {
         val kv = kvOf(files["backup.txt"]?.toString(Charsets.UTF_8))
         require(kv["app"] == "AliceEditor") { "Este arquivo não é um backup do Alice Editor." }
         val read: (String) -> String? = { name -> files[name]?.toString(Charsets.UTF_8) }
-        val ainBytes = files["current.ain"]
+        val srcName = if (files.containsKey("current.ain")) "current.ain" else "current.json"
+        val ainBytes = files[srcName]
         if (ainBytes != null) {
-            val f = AinFile.parse(ainBytes)
+            val f = Docs.parse(ainBytes, srcName)
             apply(f)
             projectId = sanitize(kv["project"] ?: "restaurado")
             val d = dirOf(ctx, projectId)
             d.mkdirs()
-            File(d, "current.ain").writeBytes(ainBytes)
+            File(d, "current.ain").delete()
+            File(d, "current.json").delete()
+            File(d, srcName).writeBytes(ainBytes)
             val n = applySidecars(read)
             kv["limit"]?.toIntOrNull()?.let { globalLimit = it }
             kv["src"]?.let { srcLang = it }
@@ -380,7 +403,7 @@ object Store {
             savePrefs(ctx)
             return "Projeto \"$projectId\" restaurado: $n falas traduzidas."
         }
-        if (ain == null) return "Abra primeiro o .ain deste jogo: este backup guarda só as traduções."
+        if (ain == null) return "Abra primeiro o arquivo deste projeto: este backup guarda só as traduções."
         val msgs = kv["messages"]?.toIntOrNull()
         if (msgs != originals.size) {
             return "Este backup é de um .ain com $msgs falas, mas o que está aberto tem ${originals.size}."
@@ -413,7 +436,9 @@ object Store {
     /** Guarda uma tradução digitada, devolvendo aspas/crase/espaço do início e aspas do fim se faltarem. */
     fun setTrans(i: Int, text: String) {
         if (i !in trans.indices) return
-        trans[i] = if (text.isBlank() || text == originals[i]) null else fixMarkers(originals[i], text)
+        trans[i] = if (text.isBlank() || text == originals[i]) null
+        else if (ain?.groupsLines == true) fixMarkers(originals[i], text)
+        else text
         drafts[i] = false // quem digitou já revisou
     }
 
@@ -438,12 +463,32 @@ object Store {
         return r
     }
 
+    // ---------- textos que parecem código ----------
+
+    private val codeRx = Regex("^[A-Z0-9_]{3,}$")
+    private val idRx = Regex("^[A-Za-z0-9_\\-./\\\\]+$")
+
+    /** true para textos que parecem identificador, caminho de arquivo ou formato (não é fala para traduzir). */
+    fun looksLikeCode(s: String): Boolean {
+        if (s.none { it.isLetter() }) return true
+        if (codeRx.matches(s) || s.startsWith("<")) return true
+        if (s.contains('%') && !s.contains(' ') && s.length < 14) return true
+        if (idRx.matches(s) && (s.contains('_') || s.contains('/') || s.contains('\\') || s.contains('.') || s.any { it.isDigit() })) return true
+        return false
+    }
+
     // ---------- trechos (falas contínuas) ----------
 
     fun units(): List<IntArray> {
         val c = unitsCache
         if (c != null) return c
-        val u = Wrap.units(originals)
+        val u = if (ain?.groupsLines == false) {
+            val l = ArrayList<IntArray>()
+            for (i in originals.indices) if (originals[i].isNotEmpty()) l.add(intArrayOf(i))
+            l
+        } else {
+            Wrap.units(originals)
+        }
         val idx = IntArray(originals.size) { -1 }
         for ((k, x) in u.withIndex()) for (i in x) idx[i] = k
         unitIdx = idx

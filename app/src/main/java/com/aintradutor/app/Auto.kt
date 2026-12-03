@@ -132,6 +132,7 @@ object Auto {
         var r = out.replace('“', '"').replace('”', '"').replace('‘', '\'').replace('’', '\'')
             .replace('«', '"').replace('»', '"')
         r = r.trim()
+        if (Store.ain?.groupsLines != true) return r
         val first = orig[unit[0]].firstOrNull()
         if ((first == '"' || first == '(') && !r.startsWith(first)) r = first + r
         val last = orig[unit[unit.size - 1]].trimEnd().lastOrNull()

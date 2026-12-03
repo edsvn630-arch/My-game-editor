@@ -60,6 +60,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chipOnly: TextView
     private lateinit var chipStrip: TextView
     private lateinit var chipEmpty: TextView
+    private lateinit var chipCodes: TextView
     private lateinit var chipScroll: HorizontalScrollView
 
     private lateinit var scrim: View
@@ -116,13 +117,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun need(): Boolean {
         if (Store.ain == null) {
-            toast("Abra um .ain primeiro (botão de pasta, no topo)")
+            toast("Abra um arquivo primeiro (botão de pasta, no topo)")
             return false
         }
         return true
     }
 
-    private fun defaultName() = if (Store.gameName.isNotBlank()) Store.gameName else Store.projectId + "_PT.ain"
+    private fun defaultName() = if (Store.gameName.isNotBlank()) Store.gameName else Store.projectId + "_PT." + (Store.ain?.kind ?: "ain")
 
     // ======================= criação da tela =======================
 
@@ -148,6 +149,11 @@ class MainActivity : AppCompatActivity() {
             Ui.setToggle(chipStrip, Store.stripAccents)
             Store.savePrefs(applicationContext)
         }
+        chipCodes = Ui.toggleChip(this, "Esconder códigos", Store.hideCodes) {
+            Store.hideCodes = !Store.hideCodes
+            Ui.setToggle(chipCodes, Store.hideCodes)
+            refresh()
+        }
         chipEmpty = Ui.toggleChip(this, "Falas vazias", Store.showEmpty) {
             Store.showEmpty = !Store.showEmpty
             Ui.setToggle(chipEmpty, Store.showEmpty)
@@ -156,7 +162,7 @@ class MainActivity : AppCompatActivity() {
         }
         val chipRow = LinearLayout(this)
         chipRow.setPadding(dp(12), dp(10), dp(12), 0)
-        for (c in listOf(chipLimit, chipOnly, chipStrip, chipEmpty)) {
+        for (c in listOf(chipLimit, chipOnly, chipStrip, chipCodes, chipEmpty)) {
             chipRow.addView(c, Ui.lp(this, Ui.WRAP, Ui.WRAP, 0, 0, 8, 0))
         }
         chipScroll = HorizontalScrollView(this)
@@ -241,10 +247,10 @@ class MainActivity : AppCompatActivity() {
         val card = Ui.card(this)
         card.gravity = Gravity.CENTER_HORIZONTAL
         card.addView(Ui.heading(this, "Nenhum jogo aberto"))
-        val s = Ui.secondary(this, "Abra o arquivo .ain do jogo para começar a traduzir. As traduções ficam salvas separadas por jogo.")
+        val s = Ui.secondary(this, "Abra o arquivo do jogo (.ain ou .json) para começar a traduzir. As traduções ficam salvas separadas por jogo.")
         s.gravity = Gravity.CENTER
         card.addView(s, Ui.lp(this, Ui.WRAP, Ui.WRAP, 0, 6, 0, 14))
-        card.addView(Ui.button(this, "Abrir .ain", true) { openAin.launch(arrayOf("*/*")) })
+        card.addView(Ui.button(this, "Abrir arquivo", true) { openAin.launch(arrayOf("*/*")) })
         wrap.addView(card, Ui.lp(this, Ui.MATCH, Ui.WRAP))
         return wrap
     }
@@ -264,7 +270,7 @@ class MainActivity : AppCompatActivity() {
             mi.icon = d
             mi.setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         }
-        add(M_OPEN, "Abrir .ain", R.drawable.ic_open)
+        add(M_OPEN, "Abrir arquivo", R.drawable.ic_open)
         add(M_SAVE, "Salvar", R.drawable.ic_save)
         add(M_MORE, "Mais opções", R.drawable.ic_more)
         return true
@@ -313,8 +319,8 @@ class MainActivity : AppCompatActivity() {
         list.orientation = LinearLayout.VERTICAL
         list.setPadding(0, dp(4), 0, dp(16))
 
-        list.addView(item(R.drawable.ic_open, "Abrir .ain") { openAin.launch(arrayOf("*/*")) })
-        list.addView(item(R.drawable.ic_save, "Salvar .ain…") { if (need()) saveAin.launch(defaultName()) })
+        list.addView(item(R.drawable.ic_open, "Abrir arquivo (.ain ou .json)") { openAin.launch(arrayOf("*/*")) })
+        list.addView(item(R.drawable.ic_save, "Salvar arquivo…") { if (need()) saveAin.launch(defaultName()) })
         list.addView(item(R.drawable.ic_folder, "Salvar na pasta do jogo") { saveToGame() })
         list.addView(item(R.drawable.ic_edit, "Trocar pasta/nome do jogo…") { if (need()) setupGame() })
         list.addView(item(R.drawable.ic_download, "Importar CSV") { if (need()) openCsv.launch(arrayOf("*/*")) })
@@ -347,7 +353,7 @@ class MainActivity : AppCompatActivity() {
         list.addView(item(R.drawable.ic_layers, "Projetos (um por jogo)…") { showProjects() })
         list.addView(item(R.drawable.ic_backup, "Backup do projeto…") { askBackup() })
         list.addView(item(R.drawable.ic_restore, "Restaurar backup…") { openBackup.launch(arrayOf("*/*")) })
-        list.addView(item(R.drawable.ic_info, "Informações do .ain") { showInfo() })
+        list.addView(item(R.drawable.ic_info, "Informações do arquivo") { showInfo() })
 
         val sv = ScrollView(this)
         sv.addView(list)
@@ -503,7 +509,7 @@ class MainActivity : AppCompatActivity() {
     private fun showProjects() {
         val ids = Store.listProjects(applicationContext)
         if (ids.isEmpty()) {
-            toast("Nenhum projeto ainda. Abra um .ain primeiro.")
+            toast("Nenhum projeto ainda. Abra um arquivo primeiro.")
             return
         }
         val labels = ids.map { if (it == Store.projectId) "$it (atual)" else it }.toTypedArray()
@@ -848,9 +854,11 @@ class MainActivity : AppCompatActivity() {
         val q = etSearch.text.toString().trim()
         val only = onlyUntranslated
         val showEmpty = Store.showEmpty
+        val hideJsonCodes = Store.hideCodes && Store.ain?.groupsLines == false
         val list = ArrayList<Int>()
         for (i in originals.indices) {
             if (originals[i].isEmpty() && !showEmpty) continue
+            if (hideJsonCodes && originals[i].isNotEmpty() && Store.looksLikeCode(originals[i])) continue
             val t = trans[i]
             if (only && t != null) continue
             if (q.isNotEmpty()) {
@@ -868,6 +876,10 @@ class MainActivity : AppCompatActivity() {
         Ui.setToggle(chipOnly, onlyUntranslated)
         Ui.setToggle(chipStrip, Store.stripAccents)
         Ui.setToggle(chipEmpty, Store.showEmpty)
+        Ui.setToggle(chipCodes, Store.hideCodes)
+        val isJson = Store.ain?.groupsLines == false
+        chipCodes.visibility = if (isJson) View.VISIBLE else View.GONE
+        chipStrip.visibility = if (isJson) View.GONE else View.VISIBLE
 
         val done = trans.count { it != null }
         val has = Store.ain != null
@@ -886,6 +898,8 @@ class MainActivity : AppCompatActivity() {
         box.orientation = LinearLayout.VERTICAL
         box.setPadding(dp(20), dp(8), dp(20), 0)
 
+        val hintText = Store.ain?.hint(i) ?: ""
+        if (hintText.isNotEmpty()) box.addView(Ui.secondary(this, hintText))
         val orig = TextView(this)
         orig.text = Store.originals[i]
         orig.textSize = 15f
@@ -973,7 +987,8 @@ class MainActivity : AppCompatActivity() {
         val b: TextView,
         val draft: TextView,
         val flag: TextView,
-        val count: TextView
+        val count: TextView,
+        val hint: TextView
     ) : RecyclerView.ViewHolder(v)
 
     private inner class Adapter : RecyclerView.Adapter<VH>() {
@@ -1010,12 +1025,14 @@ class MainActivity : AppCompatActivity() {
             val count = Ui.chip(ctx, "", Ui.color(ctx, R.color.tonal), Ui.color(ctx, R.color.text2))
             meta.addView(draft, Ui.lp(ctx, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 6, 0))
             meta.addView(flag, Ui.lp(ctx, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 6, 0))
-            meta.addView(count)
+            val hint = Ui.chip(ctx, "", Ui.color(ctx, R.color.tonal), Ui.color(ctx, R.color.text2))
+            meta.addView(count, Ui.lp(ctx, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 0, 6, 0))
+            meta.addView(hint)
             col.addView(a)
             col.addView(b)
             col.addView(meta, Ui.lp(ctx, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0, 6, 0, 0))
             card.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            return VH(card, strip, a, b, draft, flag, count)
+            return VH(card, strip, a, b, draft, flag, count, hint)
         }
 
         override fun onBindViewHolder(holder: VH, position: Int) {
@@ -1053,6 +1070,14 @@ class MainActivity : AppCompatActivity() {
                 else Ui.setChip(holder.count, Ui.color(ctx, R.color.tonal), Ui.color(ctx, R.color.text2))
             } else {
                 holder.count.visibility = View.GONE
+            }
+
+            val hintText = Store.ain?.hint(i) ?: ""
+            if (hintText.isNotEmpty()) {
+                holder.hint.visibility = View.VISIBLE
+                holder.hint.text = if (hintText.length > 40) "…" + hintText.takeLast(39) else hintText
+            } else {
+                holder.hint.visibility = View.GONE
             }
 
             holder.itemView.setOnClickListener { edit(i) }

@@ -23,7 +23,7 @@ class AinFile private constructor(
     private val str: Tbl?,
     private val container: Int,
     val version: Int
-) {
+) : Doc {
 
     /**
      * Tabela de textos: tagPos = posição da etiqueta; os textos vão de tagPos+dataOffset até end.
@@ -41,7 +41,12 @@ class AinFile private constructor(
     val originals: List<ByteArray> get() = msg.list
     val strOriginals: List<ByteArray> get() = str?.list ?: emptyList()
 
-    fun describe(): String {
+    override val kind: String = "ain"
+    override val groupsLines: Boolean = true
+    override fun texts(): Array<String> = Array(msg.list.size) { String(msg.list[it], CP932) }
+    override fun sysTexts(): Array<String> = Array(strOriginals.size) { String(strOriginals[it], CP932) }
+
+    override fun describe(): String {
         val kind = when (container) {
             C_AI2 -> "comprimido (AI2)"
             C_MT -> "criptografado (System 4 antigo)"
@@ -77,7 +82,7 @@ class AinFile private constructor(
      * Monta um .ain novo. translations[i] == null/vazio mantém a fala original.
      * sys = traduções dos textos do sistema (STR0), se houver.
      */
-    fun build(translations: Array<String?>, strip: Boolean = true, sys: Array<String?>? = null): ByteArray {
+    override fun build(translations: Array<String?>, strip: Boolean, sys: Array<String?>?): ByteArray {
         val parts = ArrayList<Triple<Int, Int, ByteArray>>()
         parts.add(Triple(msg.tagPos + msg.dataOffset, msg.end, encodeTable(msg, translations, strip)))
         if (str != null) parts.add(Triple(str.tagPos + str.dataOffset, str.end, encodeTable(str, sys, strip)))

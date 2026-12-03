@@ -11,8 +11,8 @@ android {
         applicationId = "com.aliceeditor.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 5
+        versionName = "1.0.4"
 
         // só celulares de 64 bits (arm64): é o que quase todo celular atual usa
         ndk {
